@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://world.openfoodfacts.org https://search.openfoodfacts.org; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#2c6e36">
+  <title>fitNutri</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="update" role="status" hidden><span>Nova versão disponível</span><button type="button" class="small" data-a="update">Atualizar</button></div>
+  <main id="view"><p class="muted">Carregando…</p></main>
+  <dialog id="scan" aria-label="Ler código de barras">
+    <video muted playsinline></video>
+    <p>Aponte a câmera para o código de barras.</p>
+    <button type="button" data-a="scan-stop">Cancelar</button>
+  </dialog>
+  <dialog id="aviso" aria-labelledby="aviso-titulo">
+    <h2 id="aviso-titulo">Teste de conceito: não use a sério</h2>
+    <div id="aviso-texto">
+      <p>Este aplicativo é um experimento pessoal de programação. <strong>Não deve ser usado para cuidar da saúde nem para tomar decisões sobre ela.</strong></p>
+      <p>Os valores nutricionais, as metas e os cálculos podem estar errados ou incompletos. Não confie neles em caso de alergia, diabetes, doença renal, gestação, transtorno alimentar ou qualquer outra condição de saúde.</p>
+      <p>Ele não é um dispositivo médico e não substitui médico, nutricionista, educador físico ou outro profissional. Não mude sua alimentação nem seus medicamentos por causa dele. Em emergência no Brasil, ligue 192 (SAMU).</p>
+      <p>É oferecido como está, sem nenhuma garantia. Quem decide usar assume os riscos.</p>
+    </div>
+    <button type="button" class="primary" id="aviso-ok">Entendi</button>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <nav id="nav" aria-label="Principal"></nav>
+</body>
+</html>

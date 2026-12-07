@@ -1,0 +1,4 @@
+__pycache__/
+# Dados pessoais: backups e exportações do app.
+fitnutri-*.json
+fitnutri-*.csv

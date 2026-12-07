@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><title>Testes de regras</title><pre id="out">rodando</pre>
+<script type="module">
+import * as L from '../web/logic.js';
+import { finish, suite } from './suite.js';
+const { eq, ok, throws } = suite();
+const near = (name, a, b, tol = 0.01) => ok(`${name} (${a})`, Math.abs(a - b) <= tol);
+
+const taco = L.parseTaco(await (await fetch('../web/taco.json')).json());
+const get = (id) => taco.find((f) => f.ref === `taco:${id}`);
+const index = L.indexFoods(taco);
+const names = (q, usage) => L.search(index, q, usage).map((f) => f.ref);
+
+// Base de dados
+eq('597 alimentos', taco.length, 597);
+near('arroz cozido kcal', get(3).n.kcal, 128.26, 0.05);
+eq('leite integral sem energia é ausente, não zero', get(458).n.kcal, null);
+eq('sal: não aplicável vira zero', get(517).n.kcal, 0);
+ok('nenhum valor negativo', taco.every((f) => Object.values(f.n).every((v) => v === null || v >= 0)));
+eq('medida do ovo', get(488).portions, [['unidade', 45]]);
+
+// Busca
+for (const [q, ref] of [['arroz branco cozido', 'taco:3'], ['ovo cozido', 'taco:488'], ['ovos fritos', 'taco:490'], ['peito de frango grelhado', 'taco:410'],
+  ['pão francês', 'taco:53'], ['pao frances', 'taco:53'], ['aipim cozido', 'taco:129'], ['batata doce cozida', 'taco:88'], ['banana prata', 'taco:182'],
+  ['mussarela', 'taco:463'], ['carne moida', 'taco:326'], ['feijão preto cozido', 'taco:567']]) {
+  const got = names(q);
+  ok(`busca "${q}" entre os 3 primeiros (${got.slice(0, 3)})`, got.slice(0, 3).includes(ref));
+}
+eq('sem resultado', names('xyzxyz'), []);
+eq('busca vazia', names('  '), []);
+ok('uso sobe no resultado', names('arroz', new Map([['taco:1', { count: 10 }]]))[0] === 'taco:1');
+const t0 = performance.now();
+for (let i = 0; i < 100; i++) names('frango grelhado');
+const ms = (performance.now() - t0) / 100;
+ok(`busca rápida (${ms.toFixed(2)} ms)`, ms < 20);
+
+// Código de barras e Open Food Facts
+eq('códigos', ['7891000100103', '789 1000 100103', '7891000100104', '96385074', '036000291452', '07891000100103', '123', '00000000'].map(L.parseBarcode),
+  ['7891000100103', '7891000100103', null, '96385074', '0036000291452', '7891000100103', null, null]);
+eq('código ou descrição', ['7891000', '789-1000', 'leite 2000000', '7up', '100', ''].map(L.looksLikeBarcode), [true, true, false, false, false, false]);
+const prod = L.parseProduct({ code: '7891000100103', product_name: 'X', brands: ['xx:pingo-doce'], serving_quantity: 20, serving_quantity_unit: 'g', product_quantity: '395', product_quantity_unit: 'g',
+  nutriments: { 'energy-kcal_100g': 325, proteins_100g: '7', carbohydrates_100g: 550, fat_100g: -1, salt_100g: 0.25, calcium_100g: 0.24 } });
+eq('produto: unidades, impossíveis e ausentes', [prod.n.kcal, prod.n.protein, prod.n.carb, prod.n.fat, prod.n.sodium, prod.n.calcium, prod.n.iron], [325, 7, null, null, 100, 240, null]);
+eq('produto: marca e medidas', [prod.brand, prod.portions], ['Pingo doce', [['porção', 20], ['embalagem', 395]]]);
+eq('produto: energia só em kJ', L.parseProduct({ code: '7891000100103', product_name: 'X', nutriments: { energy_100g: 418.4 } }).n.kcal, 100);
+eq('produto inválido', [L.parseProduct({ code: '1', product_name: 'X' }), L.parseProduct({ code: '7891000100103' }), L.parseProduct(null)], [null, null, null]);
+eq('alimento antigo, sem código, continua válido', L.clean.foods({ id: 'a', name: 'A', n: {}, portions: [] }).barcode, '');
+
+// Números e datas
+eq('números', ['12,5', '12.5', '1.234,5', '', 'abc', '-3', '1e5', '0', ',5'].map(L.parseNum), [12.5, 12.5, 1234.5, null, null, null, null, 0, 0.5]);
+eq('virada de mês e ano', [L.addDays('2026-12-31', 1), L.addDays('2028-02-28', 1)], ['2027-01-01', '2028-02-29']);
+eq('dias entre datas', L.daysBetween('2026-01-01', '2026-12-31'), 364);
+eq('data inexistente', L.isDate('2026-02-30'), false);
+
+// Somas
+const n = (o) => ({ ...Object.fromEntries(L.NUTRIENTS.map((x) => [x.id, 0])), ...o });
+const s = L.sumItems([{ g: 200, n: n({ kcal: 100, fiber: null }) }, { g: 50, n: n({ kcal: 10, fiber: 4 }) }]);
+eq('soma e dado ausente', [s.total.kcal, s.total.fiber, [...s.partial]], [205, 2, ['fiber']]);
+eq('rótulo de 30 g para 100 g', [L.per100({ kcal: 120, iron: null }, 30).kcal, L.per100({ kcal: 120, iron: null }, 30).iron], [400, null]);
+const recipe = { id: 'r', name: 'R', yieldG: 150, servings: 3, items: [{ ref: 'taco:1', name: 'a', g: 200, n: n({ kcal: 100, zinc: null }), partial: [] }] };
+const rf = L.recipeFood(recipe);
+near('receita com perda de peso', rf.n.kcal, 133.3333);
+eq('porção da receita', [rf.portions, rf.partial], [[['porção', 50]], ['zinc']]);
+eq('receita vazia', L.recipeFood({ ...recipe, yieldG: 0, items: [] }).n.kcal, null);
+eq('energia incoerente', [L.energyMismatch({ kcal: 400, protein: 10, carb: 80, fat: 4 }), L.energyMismatch({ kcal: 40, protein: 10, carb: 80, fat: 4 })], [false, true]);
+
+// Metas
+const goals = [{ from: '2026-01-10', kcal: 2000 }, { from: '2026-01-01', kcal: 1800 }];
+eq('meta por data', ['2025-12-31', '2026-01-09', '2026-01-10'].map((d) => L.goalOn(goals, d)?.kcal ?? null), [null, 1800, 2000]);
+
+// Histórico
+const entry = (id, date, g, over = {}) => ({ id, date, meal: 'almoco', ref: 'taco:3', name: 'Arroz', g, n: n({ kcal: 100 }), partial: [], portion: null, at: `${date}T12:00:00.000Z`, ...over });
+const entries = [entry('a', '2026-01-08', 1000), entry('b', '2026-01-10', 2000), entry('c', '2026-01-12', 100)];
+const days = L.dailyTotals(entries);
+const st = L.periodStats(days, '2026-01-06', '2026-01-12', '2026-01-12', goals);
+eq('média ignora dias vazios e hoje', [st.avg.kcal, st.used, st.total, st.skippedToday, st.goal.kcal], [1500, 2, 7, true, 1900]);
+eq('só hoje: conta hoje', L.periodStats(days, '2026-01-12', '2026-01-12', '2026-01-12').avg.kcal, 100);
+eq('período vazio', L.periodStats(days, '2025-01-01', '2025-01-02', '2026-01-12').avg.kcal, null);
+eq('período anterior', L.previousPeriod('2026-01-06', '2026-01-12'), { from: '2025-12-30', to: '2026-01-05' });
+const b = L.buckets(days, '2026-01-07', '2026-01-10', 'kcal', goals);
+eq('barras por dia', b.list.map((x) => [x.value, x.goal]), [[null, 1800], [1000, 1800], [null, 1800], [2000, 2000]]);
+const w = L.buckets(days, '2026-01-01', '2026-06-30', 'kcal');
+eq('agrupa por semana', [w.unit, w.list[0].to, w.list[1].from, w.list[1].value, w.list[1].days], ['week', '2026-01-04', '2026-01-05', 1500, 2]);
+const m = L.buckets(days, '2024-01-15', '2026-06-30', 'kcal');
+eq('agrupa por mês', [m.unit, m.list[0].to, m.list.length, m.list.at(-1).to], ['month', '2024-01-31', 30, '2026-06-30']);
+eq('escala do eixo', [0, 7, 1900, 2100, 100].map(L.niceMax), [1, 8, 2000, 3000, 100]);
+eq('alimentos que mais pesam', L.topFoods([...entries, entry('d', '2026-01-12', 9300, { ref: 'taco:9', name: 'Outro' })], 'kcal').map((f) => [f.name, f.share, f.times]), [['Outro', 0.75, 1], ['Arroz', 0.25, 3]]);
+
+// CSV
+const csvText = L.entriesCsv([entry('x', '2026-01-10', 12.5, { name: '=1+1; "a"', n: n({ kcal: 100, iron: null }) })], L.CSV_FORMATS.br);
+const row = csvText.split('\r\n')[1];
+ok('CSV: marca de acentos', csvText.startsWith('﻿Data;Refeição;'));
+ok(`CSV: fórmula neutralizada e aspas (${row})`, row.startsWith('2026-01-10;Almoço;"\'=1+1; ""a""";TACO;12,5;12,5;0;'));
+eq('CSV: ausente fica vazio', row.split(';').at(-6), '');
+const dcsv = L.daysCsv(days, goals, L.CSV_FORMATS.intl).split('\r\n');
+eq('CSV por dia', [dcsv.length, dcsv[1].split(',').slice(0, 3)], [5, ['2026-01-08', '1', '1000']]);
+
+// Backup
+const state = { ...L.emptyState(), goals: goals.map(L.clean.goals), recipes: [recipe].map(L.clean.recipes), entries: entries.map(L.clean.entries) };
+eq('backup ida e volta', L.parseBackup(JSON.stringify(state)), state);
+const broken = (fn) => { const c = JSON.parse(JSON.stringify(state)); fn(c); return () => L.parseBackup(JSON.stringify(c)); };
+throws('texto inválido', () => L.parseBackup('{'), 'inválido');
+throws('outro app', broken((c) => { c.app = 'x'; }), 'inválido');
+throws('versão futura', broken((c) => { c.version = 2; }), 'outra versão');
+throws('data inválida', broken((c) => { c.entries[0].date = '2026-13-01'; }));
+throws('quantidade negativa', broken((c) => { c.entries[0].g = -1; }));
+throws('refeição desconhecida', broken((c) => { c.entries[0].meal = 'constructor'; }));
+throws('identificador com HTML', broken((c) => { c.entries[0].id = '"><img>'; }));
+throws('identificador repetido', broken((c) => { c.entries[1].id = c.entries[0].id; }));
+eq('campo desconhecido é descartado', broken((c) => { c.entries[0].extra = 1; })().entries[0].extra, undefined);
+finish();
+</script></html>
