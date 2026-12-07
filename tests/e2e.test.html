@@ -99,6 +99,7 @@ try {
   eq('meta gravada', (await data()).goals, [{ from: addDays(today, -30), kcal: 2000, protein: 150, carb: 200, fat: 60, fiber: 0 }]);
 
   // Adicionar da TACO, ontem
+  files = [];
   await go(`#/buscar/d/${yesterday}/almoco`);
   set('#q', 'arroz branco cozido');
   ok('resultado da busca', $('#results').textContent.includes('Arroz, tipo 1, cozido'));
@@ -107,6 +108,10 @@ try {
   ok('prévia com medida caseira', $('#preview').textContent.includes('128'));
   submit('add'); await at('#/buscar/');
   let s = await data();
+  const auto = files.filter((f) => f.name.endsWith('.json'));
+  ok('primeiro registro do dia salva uma cópia', auto.length === 1 && new RegExp(`^fitnutri-${today}-\\d{4}\\.json$`).test(auto[0].name));
+  eq('cópia automática traz o registro', parseBackup(await auto[0].blob.text()).entries.length, 1);
+  ok('data da cópia gravada', s.lastBackup && toISO(new Date(s.lastBackup)) === today);
   eq('registro com medida', [s.entries[0].g, s.entries[0].portion, s.entries[0].date], [100, { label: 'colher de sopa', qty: 4 }, yesterday]);
   ok('aparece nos recentes', $('#results').textContent.includes('Recentes') && $('#results').textContent.includes('Arroz, tipo 1'));
   await go(`#/item/d/${yesterday}/almoco/taco:3`);
@@ -345,11 +350,33 @@ try {
   await restore(backup);
   eq('recupera o backup', await data(), before);
 
+  // Cópia automática: nada no mesmo dia, uma nova no dia seguinte
+  const addOne = async () => { await go(`#/item/d/${today}/cafe/taco:3`); submit('add'); await at('#/buscar/'); return data(); };
+  files = [];
+  await addOne();
+  eq('sem segunda cópia no mesmo dia', files.length, 0);
+  await go('#/ajustes');
+  await restore(JSON.stringify({ ...before, lastBackup: new Date(Date.now() - 86400000).toISOString() }));
+  await addOne(); await addOne();
+  eq('uma cópia nova no dia seguinte', files.length, 1);
+  eq('cópia nova traz o registro novo', parseBackup(await files[0].blob.text()).entries.length, before.entries.length + 1);
+  await go('#/ajustes'); await restore(backup);
+
+  // Botão de backup na barra, em qualquer tela
+  for (const hash of ['#/dia', '#/historico', '#/corpo', '#/ajustes', '#/alimento/novo']) {
+    await go(hash);
+    ok(`botão de backup em ${hash}`, $('#nav [data-a=backup]'));
+  }
+  set('[data-form=food] [name=name]', 'Pela metade');
+  files = []; click('#nav [data-a=backup]');
+  eq('backup pela barra', parseBackup(await files[0].blob.text()).entries.length, before.entries.length);
+  eq('backup não apaga o formulário aberto', $('[data-form=food] [name=name]').value, 'Pela metade');
+
   // Reabrir
   await load('#/dia');
   ok('dados continuam ao reabrir', text().includes('Leite <b>integral</b>'));
   ok('service worker ativo', await until(() => win().navigator.serviceWorker.controller || win().navigator.serviceWorker.getRegistration().then((r) => r?.active), 'service worker'));
-  const cached = await (await caches.open('fitnutri-v4')).keys();
+  const cached = await (await caches.open('fitnutri-v5')).keys();
   ok(`arquivos guardados para uso offline (${cached.length})`, cached.some((r) => r.url.endsWith('taco.json')) && cached.length === 15);
 
   // Desempenho com 5 anos de histórico

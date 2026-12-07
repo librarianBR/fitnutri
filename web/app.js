@@ -111,13 +111,32 @@ function commit(ops) {
     if (op.put) { if (at < 0) list.push(op.put); else list[at] = op.put; } else if (at >= 0) list.splice(at, 1);
   }
   touch(new Set(ops.map((o) => o.store)));
-  return track(apply(db, ops)).then(() => true, async () => {
+  return track(apply(db, ops)).then(() => {
+    if (ops.some((o) => o.store === 'entries' && o.put)) dailyBackup();
+    return true;
+  }, async () => {
     toast('Não foi possível salvar no aparelho. A última alteração foi desfeita.');
     state = await readState(db);
     cache = {};
     render();
     return false;
   });
+}
+
+const lastBackupText = () => (state.lastBackup ? `Último: ${new Date(state.lastBackup).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : 'Nenhum backup ainda.');
+
+function saveBackup() {
+  const at = new Date().toISOString();
+  download(`fitnutri-${stamp()}.json`, JSON.stringify({ ...state, lastBackup: at }), 'application/json');
+  commit([{ meta: 'lastBackup', value: at }]);
+  // Atualiza só os avisos: redesenhar a tela apagaria um formulário ainda não salvo.
+  $('[data-stale]')?.remove();
+  if ($('[data-last]')) $('[data-last]').textContent = lastBackupText();
+}
+
+// Uma cópia por dia, no primeiro registro gravado. Um backup manual no mesmo dia também conta.
+function dailyBackup() {
+  if (!state.lastBackup || toISO(new Date(state.lastBackup)) !== today()) saveBackup();
 }
 
 function track(promise) {
@@ -177,7 +196,7 @@ function dayView(date = today()) {
       <details><summary>Todos os nutrientes</summary>${nutrientTable(list)}</details>
       ${goal ? '' : '<p><a href="#/ajustes">Definir metas diárias</a></p>'}
     </section>
-    ${staleBackup ? `<div class="note"><p>${state.lastBackup ? `Último backup em ${full(toISO(new Date(state.lastBackup)))}.` : 'Você ainda não fez backup.'} Os dados ficam só neste aparelho.</p><button data-a="backup">${icon('save')}Salvar backup</button></div>` : ''}
+    ${staleBackup ? `<div class="note" data-stale><p>${state.lastBackup ? `Último backup em ${full(toISO(new Date(state.lastBackup)))}.` : 'Você ainda não fez backup.'} Os dados ficam só neste aparelho.</p><button data-a="backup">${icon('save')}Salvar backup</button></div>` : ''}
     ${meals().filter((m) => !m.hidden || entriesOn(date, m.id).length).map((m) => mealCard(date, m)).join('')}
     <p><a class="button" href="#/refeicoes">Incluir ou editar refeições</a></p>
     <details class="card"><summary>Copiar de outro dia</summary><form class="stack" data-form="copy" data-date="${date}">
@@ -686,7 +705,8 @@ function settingsView() {
       ${past.length ? `<details><summary>Histórico de metas</summary><ul class="list">${past.map((g) => `<li class="row"><span class="item grow">${full(g.from)}: ${GOAL_KEYS.filter((id) => g[id]).map((id) => `${NUTRIENT[id].label.toLowerCase()} ${amount(id, g[id])}`).join(', ') || 'sem metas'}</span><button type="button" class="icon-btn" data-a="delete-goal" data-from="${g.from}" aria-label="Excluir meta de ${full(g.from)}">${icon('trash')}</button></li>`).join('')}</ul></details>` : ''}</form>
     <a class="button" href="#/refeicoes">Incluir ou editar refeições</a><p></p>
     <section class="card stack"><h2>Backup</h2><p>Os dados ficam só neste aparelho. Limpar os dados do navegador apaga tudo, então guarde uma cópia fora dele.</p>
-      <p class="muted">${state.lastBackup ? `Último: ${new Date(state.lastBackup).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : 'Nenhum backup ainda.'}</p>
+      <p>No primeiro registro de cada dia, o app salva sozinho uma cópia em Downloads.</p>
+      <p class="muted" data-last>${lastBackupText()}</p>
       <button class="primary" data-a="backup">${icon('save')}Salvar backup (JSON)</button>${restore('Recuperar backup')}</section>
     <section class="card stack"><h2>Exportar tudo para planilha</h2>${exportButtons('all')}</section>
     <section class="card"><h2>Fontes dos dados</h2><p><small>Alimentos: Tabela Brasileira de Composição de Alimentos (TACO), 4ª edição, NEPA/UNICAMP, 2011. Medidas caseiras: POF 2008-2009, IBGE. Produtos industrializados: <a href="https://world.openfoodfacts.org" rel="noopener" target="_blank">Open Food Facts</a>, licença ODbL; só o código ou o nome buscado é enviado a eles. Valores por 100 g de parte comestível.</small></p></section>
@@ -720,7 +740,8 @@ function render({ keepScroll = true } = {}) {
   previewFood = null;
   view.innerHTML = failed ? errorView() : ROUTES[route](...(route === name ? args : []));
   const tab = TAB_OF[route] ?? route;
-  $('#nav').innerHTML = TABS.map(([id, label, ic]) => `<a href="#/${id}"${id === tab ? ' aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('');
+  $('#nav').innerHTML = TABS.map(([id, label, ic]) => `<a href="#/${id}"${id === tab ? ' aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('')
+    + (failed ? '' : `<button type="button" data-a="backup" aria-label="Salvar backup">${icon('save')}<span>Backup</span></button>`);
   preview();
   goalSum();
   updateSuggestion();
@@ -816,11 +837,8 @@ const actions = {
     updateSuggestion();
   },
   backup() {
-    const at = new Date().toISOString();
-    download(`fitnutri-${stamp()}.json`, JSON.stringify({ ...state, lastBackup: at }), 'application/json');
-    commit([{ meta: 'lastBackup', value: at }]);
+    saveBackup();
     toast('Backup enviado para Downloads');
-    render();
   },
   async raw() { download(`fitnutri-dados-${stamp()}.json`, JSON.stringify(await readRaw(db)), 'application/json'); },
   reload: () => location.reload(),

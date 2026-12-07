@@ -11,7 +11,7 @@ Diário alimentar para Android, instalável pelo navegador (PWA). Funciona offli
 - Produtos industrializados pelo código de barras (digitado ou pela câmera) ou pelo nome, no Open Food Facts; depois de usados, ficam no aparelho
 - Metas diárias, alimentos próprios, receitas, favoritos e cópia de outros dias
 - Histórico com datas livres, médias, gráfico de 14 nutrientes e comparação entre períodos
-- Exportação em CSV (por dia ou por alimento) e backup em JSON
+- Exportação em CSV (por dia ou por alimento) e backup em JSON, salvo sozinho em Downloads no primeiro registro de cada dia
 
 ## Rodar e testar
 

@@ -1,5 +1,5 @@
 // Aumente a versão a cada publicação para os aparelhos receberem os arquivos novos.
-const CACHE = 'fitnutri-v4';
+const CACHE = 'fitnutri-v5';
 const ASSETS = [
   './', './index.html', './styles.css', './logic.js', './app.js', './charts.js', './icons.js', './db.js', './off.js', './body.js', './aviso.js',
   './taco.json', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
