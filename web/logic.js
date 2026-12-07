@@ -1,4 +1,5 @@
 // Regras puras: sem tela, sem banco e sem rede.
+import { ACTIVITIES, INDICATORS, MEASURES, OBJECTIVES, SEXES, emptyProfile, valueOf } from './body.js';
 
 export const NUTRIENTS = [
   { id: 'kcal', label: 'Energia', unit: 'kcal', digits: 0 },
@@ -19,14 +20,26 @@ export const NUTRIENTS = [
 export const NUTRIENT = Object.fromEntries(NUTRIENTS.map((n) => [n.id, n]));
 export const MACROS = ['protein', 'carb', 'fat'];
 export const GOAL_KEYS = ['kcal', 'protein', 'carb', 'fat', 'fiber'];
-export const MEALS = [
+export const DEFAULT_MEALS = [
   { id: 'cafe', label: 'Café da manhã' },
   { id: 'almoco', label: 'Almoço' },
   { id: 'lanche', label: 'Lanche' },
   { id: 'jantar', label: 'Jantar' },
   { id: 'ceia', label: 'Ceia' },
 ];
-export const MEAL = Object.fromEntries(MEALS.map((m) => [m.id, m]));
+
+// Refeições em ordem, com as padrão enquanto a pessoa não personaliza. Uma refeição ocultada ou
+// desconhecida que tenha registros continua na lista: nenhum registro some da tela.
+export function mealList(saved, entries = []) {
+  const list = (saved.length ? [...saved].sort((a, b) => a.order - b.order) : DEFAULT_MEALS.map((m, order) => ({ ...m, order, hidden: false })));
+  const known = new Set(list.map((m) => m.id));
+  for (const { meal } of entries) {
+    if (known.has(meal)) continue;
+    known.add(meal);
+    list.push({ ...(DEFAULT_MEALS.find((m) => m.id === meal) ?? { id: meal, label: 'Outra refeição' }), order: list.length, hidden: true });
+  }
+  return list;
+}
 
 /* ---------- Datas ---------- */
 
@@ -313,13 +326,14 @@ function csv(rows, { sep, dec }) {
 const heads = NUTRIENTS.map((n) => `${n.label} (${n.unit})`);
 const SOURCES = { taco: 'TACO', food: 'Alimento próprio', recipe: 'Receita' };
 
-export function entriesCsv(entries, format) {
-  const order = Object.fromEntries(MEALS.map((m, i) => [m.id, i]));
-  const sorted = [...entries].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : order[a.meal] - order[b.meal] || (a.at < b.at ? -1 : 1)));
+export function entriesCsv(entries, meals, format) {
+  const order = new Map(meals.map((m, i) => [m.id, i]));
+  const label = new Map(meals.map((m) => [m.id, m.label]));
+  const sorted = [...entries].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : order.get(a.meal) - order.get(b.meal) || (a.at < b.at ? -1 : 1)));
   return csv([
     ['Data', 'Refeição', 'Alimento', 'Origem', 'Quantidade (g)', ...heads, 'Dados incompletos'],
     ...sorted.map((e) => [
-      e.date, MEAL[e.meal].label, e.name, SOURCES[e.ref.split(':')[0]], e.g,
+      e.date, label.get(e.meal), e.name, SOURCES[e.ref.split(':')[0]], e.g,
       ...NUTRIENTS.map(({ id }) => (typeof e.n[id] === 'number' ? (e.n[id] * e.g) / 100 : null)),
       (e.partial ?? []).map((id) => NUTRIENT[id].label).join(', '),
     ]),
@@ -339,9 +353,16 @@ export function daysCsv(days, goals, format) {
   ], format);
 }
 
+export function bodyCsv(body, height, format) {
+  return csv([
+    ['Data', ...INDICATORS.map((i) => (i.unit ? `${i.label} (${i.unit})` : i.label))],
+    ...[...body].sort((a, b) => (a.date < b.date ? -1 : 1)).map((m) => [m.date, ...INDICATORS.map((i) => valueOf(i.id, m, height))]),
+  ], format);
+}
+
 /* ---------- Estado e backup ---------- */
 
-export const emptyState = () => ({ app: 'fitnutri', version: 1, lastBackup: null, goals: [], foods: [], recipes: [], favorites: [], entries: [] });
+export const emptyState = () => ({ app: 'fitnutri', version: 2, lastBackup: null, profile: emptyProfile(), goals: [], foods: [], recipes: [], favorites: [], entries: [], meals: [], body: [] });
 
 const bad = () => { throw new Error('Arquivo de backup inválido'); };
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -370,24 +391,37 @@ export const clean = {
   }),
   favorites: (f) => ({ ref: refOf(obj(f).ref) }),
   entries: (e) => ({
-    id: idOf(obj(e).id), date: dateOf(e.date), meal: Object.hasOwn(MEAL, e.meal) ? e.meal : bad(), ref: refOf(e.ref), name: filled(e.name),
+    id: idOf(obj(e).id), date: dateOf(e.date), meal: idOf(e.meal), ref: refOf(e.ref), name: filled(e.name),
     g: grams(e.g), n: nutrients(e.n), partial: partialOf(e.partial),
     portion: isObj(e.portion) ? { label: filled(e.portion.label), qty: grams(e.portion.qty) } : null,
     at: text(e.at ?? '', 40),
   }),
+  meals: (m) => ({ id: idOf(obj(m).id), label: filled(text(m.label, 40)), order: num(m.order), hidden: m.hidden === true }),
+  body: (m) => {
+    const out = { date: dateOf(obj(m).date) };
+    for (const { id, min, max } of MEASURES) if (m[id] !== undefined && m[id] !== null) out[id] = num(m[id], min) <= max ? m[id] : bad();
+    return Object.keys(out).length > 1 ? out : bad();
+  },
 };
-export const KEY = { goals: 'from', foods: 'id', recipes: 'id', favorites: 'ref', entries: 'id' };
+const oneOf = (v, list) => (list.includes(v) ? v : bad());
+export const cleanProfile = (p) => (p === undefined || p === null ? emptyProfile() : {
+  sex: oneOf(obj(p).sex, SEXES.map(([v]) => v)), birthDate: p.birthDate === '' ? '' : dateOf(p.birthDate), height: num(p.height) <= 250 ? p.height : bad(),
+  activity: oneOf(p.activity, ACTIVITIES.map(([v]) => v)), objective: oneOf(p.objective, Object.keys(OBJECTIVES)),
+});
+export const KEY = { goals: 'from', foods: 'id', recipes: 'id', favorites: 'ref', entries: 'id', meals: 'id', body: 'date' };
 export const LISTS = Object.keys(KEY);
 
 export function parseBackup(raw) {
   let o;
   try { o = JSON.parse(raw); } catch { bad(); }
   if (!isObj(o) || o.app !== 'fitnutri') bad();
-  if (o.version !== 1) throw new Error('Este backup foi feito por outra versão do app');
+  if (![1, 2].includes(o.version)) throw new Error('Este backup foi feito por outra versão do app');
   const state = emptyState();
   if (typeof o.lastBackup === 'string') state.lastBackup = o.lastBackup;
+  state.profile = cleanProfile(o.profile);
   for (const list of LISTS) {
-    state[list] = arr(o[list]).map(clean[list]);
+    // A versão 1 não tinha refeições próprias nem medidas.
+    state[list] = arr(o.version === 1 && ['meals', 'body'].includes(list) ? [] : o[list]).map(clean[list]);
     if (new Set(state[list].map((x) => x[KEY[list]])).size !== state[list].length) bad();
   }
   return state;

@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><title>Testes de regras</title><pre id="out">rodando</pre>
 <script type="module">
+import * as B from '../web/body.js';
 import * as L from '../web/logic.js';
 import { finish, suite } from './suite.js';
 const { eq, ok, throws } = suite();
@@ -87,7 +88,7 @@ eq('escala do eixo', [0, 7, 1900, 2100, 100].map(L.niceMax), [1, 8, 2000, 3000, 
 eq('alimentos que mais pesam', L.topFoods([...entries, entry('d', '2026-01-12', 9300, { ref: 'taco:9', name: 'Outro' })], 'kcal').map((f) => [f.name, f.share, f.times]), [['Outro', 0.75, 1], ['Arroz', 0.25, 3]]);
 
 // CSV
-const csvText = L.entriesCsv([entry('x', '2026-01-10', 12.5, { name: '=1+1; "a"', n: n({ kcal: 100, iron: null }) })], L.CSV_FORMATS.br);
+const csvText = L.entriesCsv([entry('x', '2026-01-10', 12.5, { name: '=1+1; "a"', n: n({ kcal: 100, iron: null }) })], L.mealList([]), L.CSV_FORMATS.br);
 const row = csvText.split('\r\n')[1];
 ok('CSV: marca de acentos', csvText.startsWith('﻿Data;Refeição;'));
 ok(`CSV: fórmula neutralizada e aspas (${row})`, row.startsWith('2026-01-10;Almoço;"\'=1+1; ""a""";TACO;12,5;12,5;0;'));
@@ -101,12 +102,60 @@ eq('backup ida e volta', L.parseBackup(JSON.stringify(state)), state);
 const broken = (fn) => { const c = JSON.parse(JSON.stringify(state)); fn(c); return () => L.parseBackup(JSON.stringify(c)); };
 throws('texto inválido', () => L.parseBackup('{'), 'inválido');
 throws('outro app', broken((c) => { c.app = 'x'; }), 'inválido');
-throws('versão futura', broken((c) => { c.version = 2; }), 'outra versão');
+throws('versão futura', broken((c) => { c.version = 3; }), 'outra versão');
 throws('data inválida', broken((c) => { c.entries[0].date = '2026-13-01'; }));
 throws('quantidade negativa', broken((c) => { c.entries[0].g = -1; }));
-throws('refeição desconhecida', broken((c) => { c.entries[0].meal = 'constructor'; }));
+throws('refeição inválida', broken((c) => { c.entries[0].meal = '"><b>'; }));
 throws('identificador com HTML', broken((c) => { c.entries[0].id = '"><img>'; }));
 throws('identificador repetido', broken((c) => { c.entries[1].id = c.entries[0].id; }));
 eq('campo desconhecido é descartado', broken((c) => { c.entries[0].extra = 1; })().entries[0].extra, undefined);
+const v1 = JSON.parse(JSON.stringify(state));
+v1.version = 1; delete v1.meals; delete v1.body; delete v1.profile;
+eq('backup da versão 1 continua valendo', L.parseBackup(JSON.stringify(v1)), state);
+throws('versão 2 sem medidas', broken((c) => { delete c.body; }));
+throws('medida absurda', broken((c) => { c.body = [{ date: '2026-01-01', weight: 8000 }]; }));
+throws('perfil inválido', broken((c) => { c.profile.sex = '<b>'; }));
+
+// Refeições
+eq('refeições padrão', L.mealList([]).map((m) => m.id), ['cafe', 'almoco', 'lanche', 'jantar', 'ceia']);
+eq('refeição removida com registros não some', L.mealList([{ id: 'a', label: 'A', order: 0, hidden: false }], [{ meal: 'cafe' }, { meal: 'zz' }]).map((m) => [m.label, m.hidden]), [['A', false], ['Café da manhã', true], ['Outra refeição', true]]);
+
+// Medidas
+const m1 = { date: '2026-01-02', weight: 80, fatPct: 25, waist: 90 };
+eq('calculadas', B.DERIVED.map((d) => B.valueOf(d.id, m1, 180)), [24.7, 20, 60, 0.5]);
+eq('sem altura não há IMC', B.valueOf('bmi', m1, 0), null);
+eq('série em ordem e sem vazios', B.bodySeries([m1, { date: '2026-01-03', waist: 89 }, { date: '2026-01-01', weight: 81 }], 'weight').map((p) => p.value), [81, 80]);
+eq('CSV de medidas', L.bodyCsv([m1], 180, L.CSV_FORMATS.br).split('\r\n')[1], '2026-01-02;80;25;;90;;;;;;;;;24,7;20;60;0,5');
+
+// Sugestão de metas: valores conferidos à mão
+const day = '2026-06-15';
+const none = B.emptyProfile();
+const man = { ...none, sex: 'M', birthDate: '1986-06-15', height: 180, activity: '1.6' };
+eq('idade no aniversário e na véspera', [B.ageOn('1986-06-15', day), B.ageOn('1986-06-16', day)], [40, 39]);
+eq('gasto: perder', B.estimateEnergy(man, 80, 'loss', day), { rest: 1730, total: 2770, target: 2270 });
+eq('gasto: ganhar', B.estimateEnergy(man, 80, 'gain', day).target, 3040);
+eq('gasto: perda respeita o mínimo', B.estimateEnergy({ ...man, sex: 'F', height: 160, activity: '1.4' }, 52, 'loss', day).target, 1200);
+eq('gasto: perfil incompleto', B.estimateEnergy(none, 80, 'loss', day), null);
+const sug = (o) => { const s = B.suggest({ profile: none, today: day, ...o }); return s.error ?? [s.kcal, s.protein, s.carb, s.fat]; };
+eq('das calorias, com peso', sug({ objective: 'gain', from: 'kcal', value: 2800, weight: 80 }), [2800, 144, 381, 78]);
+eq('das calorias, com gordura corporal', sug({ objective: 'loss', from: 'kcal', value: 2000, weight: 80, fatPct: 25 }), [2000, 138, 237, 56]);
+eq('da gordura, sem peso', sug({ objective: 'maintain', from: 'fat', value: 70 }), [2100, 105, 263, 70]);
+eq('do carboidrato, com peso', sug({ objective: 'gain', from: 'carb', value: 300, weight: 80 }), [2368, 144, 300, 66]);
+eq('da proteína, sem perfil', sug({ objective: 'loss', from: 'protein', value: 150 }), [2000, 150, 225, 56]);
+eq('da proteína, com perfil', sug({ objective: 'loss', from: 'protein', value: 150, weight: 80, profile: man }).slice(0, 2), [2270, 150]);
+ok('menor de idade: sem sugestão', sug({ objective: 'gain', from: 'kcal', value: 2500, profile: { ...man, birthDate: '2010-01-01' } }).includes('adultos'));
+ok('IMC baixo: sem perda de peso', sug({ objective: 'loss', from: 'kcal', value: 1800, weight: 55, profile: man }).includes('18,5'));
+ok('abaixo de 800 kcal: sem sugestão', sug({ objective: 'loss', from: 'kcal', value: 700 }).includes('800'));
+ok('abaixo do mínimo: avisa', B.suggest({ objective: 'loss', from: 'kcal', value: 1000, profile: none, today: day }).warnings[0].includes('1200'));
+let bad = 0;
+for (const objective of Object.keys(B.OBJECTIVES)) for (const from of ['kcal', 'protein', 'carb', 'fat']) for (const weight of [null, 50, 80, 150]) for (const fatPct of [null, 15, 45]) for (const profile of [none, man]) {
+  for (const value of from === 'kcal' ? [900, 1500, 2500, 4000] : [40, 90, 160, 350]) {
+    const s = B.suggest({ objective, from, value, weight, fatPct, profile, today: day });
+    if (s.error !== undefined) continue;
+    const sum = s.protein * 4 + s.carb * 4 + s.fat * 9;
+    if (Math.abs(sum - s.kcal) > 9 || s[from] !== value || Math.min(s.protein, s.carb, s.fat) < 0) bad++;
+  }
+}
+eq('toda sugestão fecha com as calorias e mantém o valor informado', bad, 0);
 finish();
 </script></html>

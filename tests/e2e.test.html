@@ -4,7 +4,7 @@
 <pre id="out">rodando</pre><iframe id="app" title="app"></iframe>
 <script type="module">
 // Usa o app real num iframe. APAGA os dados do app neste endereço.
-import { addDays, toISO } from '../web/logic.js';
+import { addDays, parseBackup, toISO } from '../web/logic.js';
 import { openDb, readState } from '../web/db.js';
 import { finish, suite } from './suite.js';
 const { eq, ok } = suite();
@@ -62,7 +62,24 @@ try {
   await new Promise((r) => { const q = indexedDB.deleteDatabase('fitnutri'); q.onsuccess = r; q.onerror = r; });
   const today = toISO(new Date());
   const yesterday = addDays(today, -1);
-  localStorage.removeItem('fitnutri.aviso.v1');
+  localStorage.removeItem('fitnutri.aviso.v2');
+  // Banco criado pela primeira versão publicada, com um registro.
+  await new Promise((resolve, reject) => {
+    const q = indexedDB.open('fitnutri', 1);
+    q.onerror = reject;
+    q.onupgradeneeded = () => { for (const s of ['meta', 'goals', 'foods', 'recipes', 'favorites', 'entries']) q.result.createObjectStore(s); };
+    q.onsuccess = () => {
+      const tx = q.result.transaction('entries', 'readwrite');
+      tx.objectStore('entries').put({ id: 'antigo', date: yesterday, meal: 'ceia', ref: 'taco:3', name: 'Registro antigo', g: 100, n: { kcal: 128 }, partial: [], portion: null, at: '' }, 'antigo');
+      tx.oncomplete = () => { q.result.close(); resolve(); };
+    };
+  });
+  await load(`#/dia/${yesterday}`);
+  ok('banco da versão 1 abre com os dados', text().includes('Registro antigo'));
+  click('#aviso-ok');
+  await go('#/registro/antigo'); click('[data-a=delete-entry]'); await at('#/dia/');
+  await data();
+  localStorage.removeItem('fitnutri.aviso.v2');
   await load();
   ok('aviso aparece na primeira abertura', $('#aviso').open && $('#aviso').textContent.includes('Teste de conceito'));
   click('#aviso-ok');
@@ -226,13 +243,70 @@ try {
   click('[data-a=delete-entry]'); await at('#/dia/');
   eq('exclui', (await data()).entries.some((e) => e.id === mine.id), false);
 
+  // Refeições
+  await go('#/refeicoes');
+  set('[data-form=meal] [name=label]', 'Pré-treino <b>'); submit('meal');
+  let ms = (await data()).meals;
+  const pre = ms.find((m) => m.label === 'Pré-treino <b>');
+  eq('inclui refeição', [ms.length, pre.order], [6, 5]);
+  click(`[data-a=meal-move][data-id="${pre.id}"][data-by="-1"]`);
+  eq('muda a ordem', (await data()).meals.find((m) => m.id === pre.id).order, 4);
+  set('[data-meal-name=lanche]', 'Lanche da tarde X', 'change');
+  set('[data-form=meal] [name=label]', 'almoço'); submit('meal');
+  eq('nome repetido é recusado', (await data()).meals.length, 6);
+  click('[data-a=meal-remove][data-id=ceia]');
+  click('[data-a=meal-remove][data-id=almoco]');
+  ms = (await data()).meals;
+  eq('sem registros exclui, com registros oculta', [ms.some((m) => m.id === 'ceia'), ms.find((m) => m.id === 'almoco').hidden], [false, true]);
+  await go(`#/dia/${yesterday}`);
+  ok('refeição oculta segue no dia em que foi usada', text().includes('Almoço') && text().includes('Pré-treino <b>') && text().includes('Lanche da tarde X'));
+  ok('resumo de macros na refeição', /Proteína.*Carboidrato.*Gordura/.test($('.mealsum').textContent));
+  await go(`#/dia/${addDays(today, -5)}`);
+  ok('e some dos outros dias', ![...doc().querySelectorAll('#view h2')].some((h) => h.textContent === 'Almoço'));
+  await go('#/refeicoes'); click('[data-a=meal-show][data-id=almoco]');
+  eq('volta a mostrar', (await data()).meals.find((m) => m.id === 'almoco').hidden, false);
+
+  // Corpo
+  await go('#/corpo');
+  set('[name=height]', '180'); set('[name=birthDate]', '1986-01-01'); set('[name=sex]', 'M'); set('[name=activity]', '1.6'); submit('profile');
+  eq('perfil gravado', (await data()).profile.height, 180);
+  set('[data-form=body] [name=date]', addDays(today, -10)); set('[name=weight]', '82,5'); submit('body');
+  set('[name=weight]', '800'); submit('body');
+  eq('peso absurdo é recusado', (await data()).body.length, 1);
+  set('[name=weight]', '80'); set('[name=waist]', '90'); submit('body');
+  set('[name=fatPct]', '25'); submit('body');
+  eq('mesmo dia completa a medição', (await data()).body.find((m) => m.date === today), { date: today, weight: 80, fatPct: 25, waist: 90 });
+  ok('gráfico e variação', doc().querySelectorAll('#line .dot').length === 2 && text().includes('-2,5 kg desde'));
+  const lb = $('#line').getBoundingClientRect();
+  $('#line').dispatchEvent(new (win().PointerEvent)('pointerdown', { bubbles: true, clientX: lb.right - 8, clientY: lb.top + 50 }));
+  ok('toque mostra a medição', $('#readout').textContent.includes('80 kg'));
+  click('[data-a=body-pick][data-id=bmi]');
+  ok('IMC calculado', text().includes('24,7 kg/m²') && text().includes('OMS'));
+  await go(`#/corpo/${addDays(today, -10)}`);
+  set('[name=weight]', '83'); submit('body'); await wait(60);
+  eq('edita medição', (await data()).body.find((m) => m.date === addDays(today, -10)).weight, 83);
+  files = []; click('[data-a=export-body]');
+  eq('exporta medidas', (await files[0].blob.text()).trim().split('\r\n').length, 3);
+
+  // Sugestão de metas
+  await go('#/metas');
+  ok('usa o último peso e estima o gasto', $('[name=weight]').value === '80' && $('#energy').textContent.includes('kcal'));
+  set('[name=objective]', 'loss'); set('[name=value]', '2000');
+  ok('sugere a partir das calorias', $('#suggestion').textContent.includes('138 g') && $('#suggestion').textContent.includes('237 g'));
+  set('[name=start]', 'fat'); set('[name=value]', '50');
+  ok('sugere a partir da gordura', $('#suggestion').textContent.includes('1.800'));
+  set('[name=value]', 'abc');
+  ok('valor inválido bloqueia', $('#use-goals').disabled);
+  set('[name=value]', '50'); submit('suggest'); await at('#/dia');
+  eq('aplica como meta de hoje, sem mudar a antiga', (await data()).goals.map((g) => [g.from, g.kcal]), [[addDays(today, -30), 2000], [today, 1800]]);
+
   // Histórico
   await go('#/historico');
   ok('histórico com média', text().includes('Média por dia') && text().includes('usados na média: 1. Dias no período: 30.'));
   ok('gráfico com barras e meta', doc().querySelectorAll('#bars [data-i]').length === 2 && $('#bars .goal'));
   const box = $('#bars').getBoundingClientRect();
   $('#bars').dispatchEvent(new (win().PointerEvent)('pointerdown', { bubbles: true, clientX: box.right - 6, clientY: box.top + 50 }));
-  ok('toque mostra o valor do dia', $('#readout').textContent.includes('122 kcal') && $('#readout').textContent.includes('meta 2.000'));
+  ok('toque mostra o valor do dia', $('#readout').textContent.includes('122 kcal') && $('#readout').textContent.includes('meta 1.800'));
   set('[data-hist=nutrient]', 'calcium', 'change');
   ok('troca o nutriente', text().includes('cálcio'));
   set('[data-hist=from]', yesterday, 'change'); set('[data-hist=to]', yesterday, 'change');
@@ -254,8 +328,8 @@ try {
   const backup = await files[2].blob.text();
   const before = await data();
   const byId = (list) => [...list].sort((a, b) => (a.id < b.id ? -1 : 1));
-  const sorted = (x) => ({ ...x, foods: byId(x.foods), entries: byId(x.entries) }); // O banco devolve por identificador.
-  eq('backup igual aos dados', sorted(JSON.parse(backup)), sorted(before));
+  const sorted = (x) => ({ ...x, foods: byId(x.foods), entries: byId(x.entries), meals: byId(x.meals) }); // O banco devolve por identificador.
+  eq('backup igual aos dados', sorted(parseBackup(backup)), sorted(before));
   click('[data-a=wipe]'); await at('#/dia');
   eq('apaga tudo', (await data()).entries.length, 0);
   await go('#/ajustes');
@@ -275,8 +349,8 @@ try {
   await load('#/dia');
   ok('dados continuam ao reabrir', text().includes('Leite <b>integral</b>'));
   ok('service worker ativo', await until(() => win().navigator.serviceWorker.controller || win().navigator.serviceWorker.getRegistration().then((r) => r?.active), 'service worker'));
-  const cached = await (await caches.open('fitnutri-v3')).keys();
-  ok(`arquivos guardados para uso offline (${cached.length})`, cached.some((r) => r.url.endsWith('taco.json')) && cached.length === 14);
+  const cached = await (await caches.open('fitnutri-v4')).keys();
+  ok(`arquivos guardados para uso offline (${cached.length})`, cached.some((r) => r.url.endsWith('taco.json')) && cached.length === 15);
 
   // Desempenho com 5 anos de histórico
   const big = { ...before, entries: [] };

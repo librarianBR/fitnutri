@@ -59,6 +59,50 @@ export function bars(id, list, { fmt, label, title }) {
   return `<svg class="chart" id="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}" tabindex="0">${grid}${marks}${goal ? `<path class="goal" d="${goal}"/>` : ''}${ticks}</svg>`;
 }
 
+// Evolução de uma medida. O eixo não começa em zero: numa linha o que importa é a variação.
+export function line(points, { fmt, label, title }) {
+  const values = points.map((p) => p.value);
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const raw = Math.max((hi - lo) / 3, hi * 0.005, 0.01);
+  const p10 = 10 ** Math.floor(Math.log10(raw));
+  const tick = [1, 2, 5, 10].map((m) => m * p10).find((s) => s >= raw * 0.999);
+  const min = Math.max(0, Math.floor(lo / tick) * tick);
+  const max = Math.max(min + tick, Math.ceil(hi / tick) * tick);
+  const y = (v) => BOX.top + (H - BOX.top - BOX.bottom) * (1 - (v - min) / (max - min));
+  const grid = Array.from({ length: Math.round((max - min) / tick) + 1 }, (_, i) => min + i * tick)
+    .map((v) => `<line class="grid" x1="${BOX.left}" x2="${W - BOX.right}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text x="${BOX.left - 5}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${fmt(v)}</text>`).join('');
+  const at = points.map((p) => [lineX(points, p), y(p.value)].map((v) => v.toFixed(1)));
+  const dots = at.map(([x, cy], i) => (points.length <= 40 || i === points.length - 1 ? `<circle data-i="${i}" class="dot" cx="${x}" cy="${cy}" r="4"/>` : '')).join('');
+  const ends = points.length === 1 ? `<text x="${at[0][0]}" y="${H - 6}" text-anchor="middle">${label(points[0])}</text>`
+    : `<text x="${BOX.left}" y="${H - 6}">${label(points[0])}</text><text x="${W - BOX.right}" y="${H - 6}" text-anchor="end">${label(points.at(-1))}</text>`;
+  return `<svg class="chart" id="line" viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}" tabindex="0">${grid}<path class="trend" d="M${at.map((a) => a.join(' ')).join('L')}"/>${dots}<line id="cursor" class="cursor" y1="${BOX.top}" y2="${H - BOX.bottom}" visibility="hidden"/>${ends}</svg>`;
+}
+
+// A distância entre os pontos respeita o tempo entre as medições.
+export function lineX(points, p) {
+  const t = (d) => Date.parse(`${d}T12:00:00Z`);
+  const from = t(points[0].date);
+  const span = t(points.at(-1).date) - from;
+  const inner = W - BOX.left - BOX.right - 12;
+  return BOX.left + 6 + (span ? ((t(p.date) - from) / span) * inner : inner / 2);
+}
+
+export function pointAt(svg, clientX, points) {
+  const box = svg.getBoundingClientRect();
+  const x = ((clientX - box.left) / box.width) * W;
+  const dist = points.map((p) => Math.abs(lineX(points, p) - x));
+  return dist.indexOf(Math.min(...dist));
+}
+
+export function moveCursor(svg, points, index) {
+  const cursor = svg.querySelector('#cursor');
+  const x = lineX(points, points[index]).toFixed(1);
+  cursor.setAttribute('x1', x);
+  cursor.setAttribute('x2', x);
+  cursor.setAttribute('visibility', 'visible');
+}
+
 export function barAt(svg, clientX, count) {
   const box = svg.getBoundingClientRect();
   const x = ((clientX - box.left) / box.width) * W;

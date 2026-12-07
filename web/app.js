@@ -1,11 +1,14 @@
 import { noticeCard } from './aviso.js';
-import { barAt, bars, highlight, progress, split } from './charts.js';
+import {
+  ACTIVITIES, INDICATOR, INDICATORS, MEASURES, OBJECTIVES, SEXES, SOURCES, ageOn, bodySeries, estimateEnergy, latest, suggest,
+} from './body.js';
+import { barAt, bars, highlight, line, moveCursor, pointAt, progress, split } from './charts.js';
 import { apply, openDb, readRaw, readState, replaceAll } from './db.js';
 import { icon } from './icons.js';
 import { productByCode, productsByName } from './off.js';
 import {
-  CSV_FORMATS, GOAL_KEYS, KEY, MACROS, MEAL, MEALS, NUTRIENT, NUTRIENTS, addDays, buckets, dailyTotals, daysBetween, daysCsv, emptyState,
-  energyMismatch, entriesCsv, fromISO, goalOn, inRange, indexFoods, isDate, looksLikeBarcode, macroKcal, ownFood, parseBackup, parseBarcode, parseNum, parseTaco, per100,
+  CSV_FORMATS, GOAL_KEYS, KEY, MACROS, NUTRIENT, NUTRIENTS, addDays, bodyCsv, buckets, dailyTotals, daysBetween, daysCsv, emptyState,
+  energyMismatch, entriesCsv, fromISO, goalOn, inRange, indexFoods, isDate, looksLikeBarcode, macroKcal, mealList, ownFood, parseBackup, parseBarcode, parseNum, parseTaco, per100,
   periodStats, previousPeriod, recipeFood, search, sumItems, toISO, topFoods,
 } from './logic.js';
 
@@ -70,6 +73,9 @@ const findFood = (ref) => byRef().get(ref) ?? (online.has(ref) ? ownFood(online.
 const keepOnline = (ref) => (!byRef().has(ref) && online.has(ref) ? [{ store: 'foods', put: online.get(ref) }] : []);
 const searchIndex = () => memo('index', () => indexFoods(foods()));
 const byDate = () => memo('byDate', () => Map.groupBy ? Map.groupBy(state.entries, (e) => e.date) : state.entries.reduce((m, e) => m.set(e.date, [...(m.get(e.date) ?? []), e]), new Map()));
+const meals = () => memo('meals', () => mealList(state.meals, state.entries));
+const mealOf = (id) => meals().find((m) => m.id === id);
+const shownMeals = () => meals().filter((m) => !m.hidden);
 const days = () => memo('days', () => dailyTotals(state.entries));
 const entriesOn = (date, meal) => (byDate().get(date) ?? []).filter((e) => !meal || e.meal === meal).sort((a, b) => (a.at < b.at ? -1 : 1));
 // Quantas vezes e com qual quantidade cada alimento foi usado por último.
@@ -86,6 +92,7 @@ const usage = () => memo('usage', () => {
 
 const touch = (stores) => {
   for (const key of ['usage', 'days', 'byDate']) if (stores.has('entries')) delete cache[key];
+  if (stores.has('entries') || stores.has('meals')) delete cache.meals;
   for (const key of ['foods', 'byRef', 'index']) if (stores.has('foods') || stores.has('recipes')) delete cache[key];
 };
 
@@ -171,20 +178,22 @@ function dayView(date = today()) {
       ${goal ? '' : '<p><a href="#/ajustes">Definir metas diárias</a></p>'}
     </section>
     ${staleBackup ? `<div class="note"><p>${state.lastBackup ? `Último backup em ${full(toISO(new Date(state.lastBackup)))}.` : 'Você ainda não fez backup.'} Os dados ficam só neste aparelho.</p><button data-a="backup">${icon('save')}Salvar backup</button></div>` : ''}
-    ${MEALS.map((m) => mealCard(date, m)).join('')}
+    ${meals().filter((m) => !m.hidden || entriesOn(date, m.id).length).map((m) => mealCard(date, m)).join('')}
+    <p><a class="button" href="#/refeicoes">Incluir ou editar refeições</a></p>
     <details class="card"><summary>Copiar de outro dia</summary><form class="stack" data-form="copy" data-date="${date}">
       <div class="two">${field('from', 'Dia de origem', addDays(date, -1), 'type="date" required')}
-      <label>Refeição<select name="meal">${options([['', 'Todas'], ...MEALS.map((m) => [m.id, m.label])], '')}</select></label></div>
+      <label>Refeição<select name="meal">${options([['', 'Todas'], ...meals().map((m) => [m.id, m.label])], '')}</select></label></div>
       <button class="primary">${icon('copy')}Copiar para este dia</button></form></details>
     <label>Ir para a data<input type="date" data-go value="${date}"></label>`;
 }
 
 function mealCard(date, m) {
   const list = entriesOn(date, m.id);
-  const { total } = sumItems(list);
+  const { total, partial } = sumItems(list);
   const prev = addDays(date, -1);
-  return `<section class="card meal"><header><h2>${m.label}</h2>${list.length ? `<span class="muted num">${fmt(total.kcal)} kcal</span>` : ''}
-    <a class="button icon-btn" href="#/buscar/d/${date}/${m.id}" aria-label="Adicionar em ${m.label}">${icon('plus')}</a></header>
+  return `<section class="card meal"><header><h2>${esc(m.label)}</h2>${list.length ? `<span class="num"><b>${fmt(total.kcal)}</b> kcal${star(partial, 'kcal')}</span>` : ''}
+    <a class="button icon-btn" href="#/buscar/d/${date}/${m.id}" aria-label="Adicionar em ${esc(m.label)}">${icon('plus')}</a></header>
+    ${list.length ? `<p class="mealsum">${MACROS.map((id) => `<span class="num">${swatch(id)}${NUTRIENT[id].label} <b>${fmt(total[id])} g</b>${star(partial, id)}</span>`).join('')}</p>` : ''}
     ${list.length ? `<ul class="list">${list.map((e) => `<li><a class="item" href="#/registro/${e.id}"><span class="grow">${esc(e.name)}<small>${portionText(e)}</small></span><span class="num">${kcalText(e.n, e.g)}</span></a></li>`).join('')}</ul>`
     : entriesOn(prev, m.id).length ? `<button class="small" data-a="repeat" data-from="${prev}" data-meal="${m.id}" data-to="${date}">${icon('copy')}Repetir do dia anterior</button>` : ''}</section>`;
 }
@@ -193,7 +202,7 @@ function mealCard(date, m) {
 
 // Destino do que for escolhido: um dia e refeição ("d") ou uma receita ("r").
 function target(kind, a, b) {
-  if (kind === 'd' && isDate(a) && MEAL[b]) return { path: `d/${a}/${b}`, home: `#/dia/${a}`, title: MEAL[b].label, sub: `${dayName(a)}, ${short(a)}`, date: a, meal: b };
+  if (kind === 'd' && isDate(a) && mealOf(b)) return { path: `d/${a}/${b}`, home: `#/dia/${a}`, title: mealOf(b).label, sub: `${dayName(a)}, ${short(a)}`, date: a, meal: b };
   const recipe = kind === 'r' && state.recipes.find((r) => r.id === a);
   return recipe ? { path: `r/${a}`, home: `#/receita/${a}`, title: recipe.name, sub: 'Ingredientes', recipe } : null;
 }
@@ -374,7 +383,7 @@ function entryView(id) {
   previewFood = food;
   return `${back(`#/dia/${e.date}`, 'Dia')}<h1>${esc(e.name)}</h1>
     ${quantityForm(food, e, 'entry', `<input type="hidden" name="id" value="${e.id}"><div class="two">${field('date', 'Dia', e.date, 'type="date" required')}
-      <label>Refeição<select name="meal">${options(MEALS.map((m) => [m.id, m.label]), e.meal)}</select></label></div>`, 'Salvar')}
+      <label>Refeição<select name="meal">${options(meals().filter((m) => !m.hidden || m.id === e.meal).map((m) => [m.id, m.label]), e.meal)}</select></label></div>`, 'Salvar')}
     <button class="danger" data-a="delete-entry" data-id="${e.id}">${icon('trash')}Excluir registro</button>`;
 }
 
@@ -504,10 +513,164 @@ function readout(index) {
   $('#readout').innerHTML = `<b>${b.value === null ? 'Sem registro' : amount(id, b.value)}</b> · ${b.from === b.to ? full(b.from) : `${full(b.from)} a ${full(b.to)}`}${b.goal ? ` · meta ${amount(id, b.goal)}` : ''}${chart.unit !== 'day' && b.days ? ` · ${b.days} dias com registro` : ''}`;
 }
 
+/* ---------- Refeições ---------- */
+
+const usedMeals = () => new Set(state.entries.map((e) => e.meal));
+const saveMeals = (list, gone) => commit([...list.map((m, order) => ({ store: 'meals', put: { ...m, order } })), ...(gone ? [{ store: 'meals', del: gone }] : [])]);
+
+function mealsView() {
+  const used = usedMeals();
+  const visible = shownMeals();
+  const hidden = meals().filter((m) => m.hidden);
+  return `${back('#/dia', 'Dia')}<h1>Refeições</h1>
+    <section class="card"><ul class="list">${visible.map((m, i) => `<li class="row"><label class="grow">Nome<input data-meal-name="${m.id}" value="${esc(m.label)}" maxlength="40"></label>
+      <button class="icon-btn" data-a="meal-move" data-id="${m.id}" data-by="-1" aria-label="Subir ${esc(m.label)}" ${i ? '' : 'disabled'}>${icon('up')}</button>
+      <button class="icon-btn" data-a="meal-move" data-id="${m.id}" data-by="1" aria-label="Descer ${esc(m.label)}" ${i < visible.length - 1 ? '' : 'disabled'}>${icon('down')}</button>
+      <button class="icon-btn" data-a="meal-remove" data-id="${m.id}" aria-label="${used.has(m.id) ? 'Ocultar' : 'Excluir'} ${esc(m.label)}" ${visible.length > 1 ? '' : 'disabled'}>${icon('trash')}</button></li>`).join('')}</ul>
+      <p class="muted"><small>Mudar o nome vale também para os dias passados. Uma refeição com registros é ocultada, não apagada: ela continua aparecendo nos dias em que foi usada.</small></p></section>
+    <form class="card stack" data-form="meal">${field('label', 'Nova refeição', '', 'required maxlength="40" placeholder="Ex.: Pré-treino"')}<button class="primary">${icon('plus')}Incluir refeição</button></form>
+    ${hidden.length ? `<section class="card"><h2>Ocultas</h2><ul class="list">${hidden.map((m) => `<li class="row"><span class="item grow">${esc(m.label)}</span><button class="small" data-a="meal-show" data-id="${m.id}">Mostrar</button></li>`).join('')}</ul></section>` : ''}`;
+}
+
+const sameLabel = (label, except) => meals().some((m) => m.id !== except && m.label.trim().toLowerCase() === label.toLowerCase());
+
+/* ---------- Corpo ---------- */
+
+const bodyHist = { id: 'weight', preset: 'all', from: '', to: '' };
+const BODY_PRESETS = [['30', '30 dias'], ['90', '90 dias'], ['365', '1 ano'], ['all', 'Tudo']];
+const REFERENCES = {
+  bmi: 'Referência da OMS para adultos: sobrepeso a partir de 25 e obesidade a partir de 30. O IMC não separa músculo de gordura.',
+  whtr: 'Referência do NICE (Reino Unido): manter a cintura abaixo da metade da altura, ou seja, menos de 0,5. Vale para IMC abaixo de 35.',
+  fatPct: 'Balanças de bioimpedância variam com hidratação e horário. Compare medições feitas nas mesmas condições.',
+  restHr: 'Meça ao acordar, antes de levantar.',
+};
+const measure = (id, v) => `${fmt(v, INDICATOR[id].digits ?? 1)}${INDICATOR[id].unit ? ` ${INDICATOR[id].unit}` : ''}`;
+// A diferença entre duas porcentagens é em pontos percentuais.
+const signed = (id, v) => `${v > 0 ? '+' : ''}${measure(id, v).replace('%', 'p.p.')}`;
+let trend = [];
+
+function bodyRange() {
+  if (!bodyHist.preset) return bodyHist;
+  const first = state.body.map((m) => m.date).sort()[0] ?? today();
+  return { from: bodyHist.preset === 'all' ? first : addDays(today(), 1 - Number(bodyHist.preset)), to: today() };
+}
+
+const profileFields = (p) => `<div class="two">${numField('height', 'Altura (cm)', p.height || '', 'placeholder="Ex.: 172"')}
+  ${field('birthDate', 'Nascimento', p.birthDate, 'type="date"')}
+  <label>Sexo (para a fórmula)<select name="sex">${options(SEXES, p.sex)}</select></label>
+  <label>Atividade física<select name="activity">${options(ACTIVITIES, p.activity)}</select></label></div>`;
+
+const measureForm = (m, old = '') => `<form class="stack" data-form="body" data-old="${old}">${field('date', 'Data', m.date, `type="date" required max="${today()}"`)}
+  <div class="two">${MEASURES.map(({ id, label, unit }) => numField(id, `${label} (${unit})`, m[id])).join('')}</div>
+  <p class="muted"><small>Preencha só o que mediu. Use fita métrica sem apertar, sempre nos mesmos pontos: peito na linha dos mamilos, cintura na altura do umbigo, quadril na parte mais larga, coxa e braço no meio.</small></p>
+  <button class="primary">Salvar medidas</button></form>`;
+
+function bodyView(date) {
+  if (date) {
+    const m = state.body.find((x) => x.date === date);
+    return m ? `${back('#/corpo', 'Corpo')}<h1>Medidas de ${full(date)}</h1><section class="card">${measureForm(m, date)}</section>
+      <button class="danger" data-a="delete-body" data-date="${date}">${icon('trash')}Excluir estas medidas</button>` : noFood();
+  }
+  const { from, to } = bodyRange();
+  const height = state.profile.height;
+  const list = inRange(state.body, from, to);
+  const series = Object.fromEntries(INDICATORS.map(({ id }) => [id, bodySeries(list, id, height)]));
+  const filled = INDICATORS.filter(({ id }) => series[id].length);
+  const id = series[bodyHist.id].length ? bodyHist.id : filled[0]?.id;
+  trend = id ? series[id] : [];
+  trend.id = id;
+  return `<h1>Corpo</h1>
+    <details class="card" ${state.body.length ? '' : 'open'}><summary>Registrar medidas</summary>${measureForm({ date: today() })}</details>
+    <details class="card" ${height ? '' : 'open'}><summary>Altura e perfil</summary><form class="stack" data-form="profile">${profileFields(state.profile)}<button>Salvar perfil</button></form></details>
+    <a class="button" href="#/metas">Sugerir calorias e macros</a>
+    ${state.body.length ? `<h2 class="gap">Evolução</h2><div class="chips" role="group" aria-label="Período">${BODY_PRESETS.map(([v, l]) => `<button data-a="body-preset" data-v="${v}" aria-pressed="${bodyHist.preset === v}">${l}</button>`).join('')}</div>
+      <div class="card two">${field('bf', 'De', from, 'type="date" data-body="from"')}${field('bt', 'Até', to, 'type="date" data-body="to"')}</div>` : ''}
+    ${id ? `<section class="card"><h2>${INDICATOR[id].label}</h2>
+      ${line(trend, { fmt: (v) => fmt(v, 2), label: (p) => fromISO(p.date).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' }), title: `${INDICATOR[id].label} ao longo do tempo. Os valores estão na lista de medições.` })}
+      <p class="readout muted" id="readout" aria-live="polite">Toque no gráfico para ver os valores.</p>
+      ${REFERENCES[id] ? `<p class="muted"><small>${REFERENCES[id]}</small></p>` : ''}</section>
+      <div class="stats" role="group" aria-label="Indicador do gráfico">${filled.map((i) => {
+        const s = series[i.id];
+        return `<button data-a="body-pick" data-id="${i.id}" aria-pressed="${i.id === id}"><small>${i.label}</small><b class="num">${measure(i.id, s.at(-1).value)}</b><small>${s.length > 1 ? `${signed(i.id, Number((s.at(-1).value - s[0].value).toFixed(2)))} desde ${short(s[0].date)}` : `em ${short(s[0].date)}`}</small></button>`;
+      }).join('')}</div>
+      <details class="card gap"><summary>Todas as medições</summary><ul class="list">${[...list].sort((a, b) => (a.date < b.date ? 1 : -1)).map((m) => `<li><a class="item" href="#/corpo/${m.date}"><span class="grow">${full(m.date)}<small>${MEASURES.filter((x) => m[x.id]).map((x) => `${x.label} ${measure(x.id, m[x.id])}`).join(' · ')}</small></span>${icon('right')}</a></li>`).join('')}</ul></details>
+      <section class="card stack"><h2>Exportar medidas do período</h2>${csvSelect()}<button data-a="export-body">${icon('save')}Medidas (CSV)</button></section>`
+    : state.body.length ? '<p class="card">Nenhuma medição neste período.</p>' : ''}`;
+}
+
+function trendReadout(index) {
+  const p = trend[index];
+  trend.index = index;
+  moveCursor($('#line'), trend, index);
+  $('#readout').innerHTML = `<b>${measure(trend.id, p.value)}</b> · ${full(p.date)}${index ? ` · ${signed(trend.id, Number((p.value - trend[index - 1].value).toFixed(2)))} desde a medição anterior` : ''}`;
+}
+
+/* ---------- Sugestão de metas ---------- */
+
+const STARTS = [['kcal', 'Calorias (kcal)'], ['protein', 'Proteína (g)'], ['carb', 'Carboidrato (g)'], ['fat', 'Gordura (g)']];
+const METHODS = {
+  share: () => 'Sem o peso, a energia foi dividida por uma proporção de referência. Informe o peso para calcular a proteína por quilo.',
+  weight: (o) => `Proteína: ${fmt(o.perKg, 1)} g por kg de peso.`,
+  lean: (o) => `Proteína: ${fmt(o.perLean, 1)} g por kg de massa livre de gordura.`,
+  'fixed-energy': () => 'A proteína é a que você informou. As calorias vêm da estimativa do seu gasto.',
+  'fixed-share': () => 'A proteína é a que você informou. Sem perfil e peso completos, as calorias vêm de uma proporção de referência.',
+};
+let suggestion = null;
+
+function goalsView() {
+  const weight = latest(state.body, 'weight');
+  const fatPct = latest(state.body, 'fatPct');
+  return `${back('#/ajustes', 'Ajustes')}<h1>Sugerir metas</h1>
+    <form class="card stack" data-form="suggest">
+      <label>Objetivo<select name="objective">${options(Object.entries(OBJECTIVES).map(([v, o]) => [v, o.label]), state.profile.objective)}</select></label>
+      <div class="two">${numField('weight', 'Peso (kg)', weight?.value)}${numField('fatPct', 'Gordura corporal (%), opcional', fatPct?.value)}</div>
+      ${weight ? `<p class="muted"><small>Último peso registrado: ${full(weight.date)}.</small></p>` : ''}
+      <div id="energy"></div>
+      <div class="two"><label>Começar por<select name="start">${options(STARTS, 'kcal')}</select></label>${numField('value', 'Valor por dia', '')}</div>
+      <div id="suggestion" aria-live="polite"></div>
+      <button class="primary" id="use-goals" disabled>Usar como minhas metas</button></form>
+    <div class="note"><p><b>Ponto de partida para adultos saudáveis, não uma prescrição.</b> Não use em caso de gestação, amamentação, doença renal ou hepática, diabetes, transtorno alimentar ou uso de remédio que mexa com apetite ou glicose. Nesses casos, as metas precisam vir de um profissional.</p></div>
+    <details class="card"><summary>Como o cálculo é feito e fontes</summary>
+      <ul>${Object.values(OBJECTIVES).map((o) => `<li><b>${o.label}:</b> proteína de ${fmt(o.perKg, 1)} g/kg${o.perLean ? `, ou ${fmt(o.perLean, 1)} g por kg de massa livre de gordura se a gordura corporal for informada` : ''}; gordura em ${fmt(o.share.fat * 100)}% da energia; carboidrato com o restante. ${o.range}.</li>`).join('')}</ul>
+      <p>Sem o peso, a divisão é ${Object.values(OBJECTIVES).map((o) => `${o.label.toLowerCase()}: ${MACROS.map((m) => fmt(o.share[m] * 100)).join('/')}`).join('; ')} (% de proteína/carboidrato/gordura).</p>
+      <p>Gasto estimado: repouso por Mifflin-St Jeor vezes o nível de atividade. Para perder gordura, 500 kcal a menos, sem passar do mínimo de 1.200 (mulheres) ou 1.500 kcal (homens). Para ganhar massa, 10% a mais. A fórmula erra mais de 10% em parte das pessoas: acompanhe o peso e ajuste.</p>
+      <p>Os estudos dão faixas. O valor escolhido dentro de cada faixa é uma decisão deste app.</p>
+      <ul class="sources">${SOURCES.map(([what, who, url]) => `<li>${what}: <a href="${url}" target="_blank" rel="noopener">${who}</a></li>`).join('')}</ul></details>`;
+}
+
+function updateSuggestion() {
+  const form = view.querySelector('[data-form=suggest]');
+  if (!form) return;
+  const weight = parseNum(form.weight.value) || null;
+  const fatPct = parseNum(form.fatPct.value) || null;
+  const objective = form.objective.value;
+  const show = (html) => { $('#suggestion').innerHTML = html; };
+  suggestion = null;
+  $('#use-goals').disabled = true;
+  const limits = Object.fromEntries(MEASURES.map((m) => [m.id, m]));
+  const energy = estimateEnergy(state.profile, weight, objective, today());
+  const age = ageOn(state.profile.birthDate, today());
+  $('#energy').innerHTML = energy ? `<p>Gasto estimado: <b class="num">${fmt(energy.total)} kcal</b> por dia. Para o objetivo: <b class="num">${fmt(energy.target)} kcal</b>.</p><button type="button" data-a="use-energy" data-kcal="${energy.target}">Começar por ${fmt(energy.target)} kcal</button>`
+    : age !== null && age < 18 ? '' : '<p class="muted"><small>Para estimar suas calorias, informe o peso aqui e complete <a href="#/corpo">altura, nascimento, sexo e atividade</a>.</small></p>';
+  for (const [id, v] of [['weight', weight], ['fatPct', fatPct]]) {
+    if ((form[id].value.trim() && v === null) || (v !== null && (v < limits[id].min || v > limits[id].max))) { show(`<p class="note">${limits[id].label}: confira o valor.</p>`); return; }
+  }
+  if (form.value.value.trim() && !(parseNum(form.value.value) > 0)) { show('<p class="note">Informe um valor maior que zero.</p>'); return; }
+  const s = suggest({ objective, from: form.start.value, value: parseNum(form.value.value), weight, fatPct, profile: state.profile, today: today() });
+  if (s.error !== undefined) { show(s.error ? `<p class="note">${s.error}</p>` : '<p class="muted">Informe um valor para ver a divisão.</p>'); return; }
+  suggestion = s;
+  $('#use-goals').disabled = false;
+  show(`<p class="hero"><strong class="num">${fmt(s.kcal)}</strong> kcal por dia</p>${split(s.pct)}
+    <div class="macros">${MACROS.map((id) => `<p>${swatch(id)}${NUTRIENT[id].label}<b class="num">${fmt(s[id])} g</b><small>${fmt(s.pct[id] * 100)}%${weight ? ` · ${fmt(s[id] / weight, 1)} g/kg` : ''}</small></p>`).join('')}</div>
+    <p class="muted"><small>${METHODS[s.method](OBJECTIVES[objective])} Fibra: pelo menos ${s.fiber} g.</small></p>
+    ${s.warnings.map((w) => `<p class="note">${w}</p>`).join('')}`);
+}
+
 /* ---------- Ajustes ---------- */
 
 let csvFormat = 'br';
-const exportButtons = (scope) => `<label>Formato<select data-csv>${options([['br', 'Planilha em português (; e vírgula)'], ['intl', 'Internacional (, e ponto)']], csvFormat)}</select></label>
+const csvSelect = () => `<label>Formato<select data-csv>${options([['br', 'Planilha em português (; e vírgula)'], ['intl', 'Internacional (, e ponto)']], csvFormat)}</select></label>`;
+const exportButtons = (scope) => `${csvSelect()}
   <button data-a="export" data-kind="days" data-scope="${scope}">${icon('save')}Totais por dia (CSV)</button>
   <button data-a="export" data-kind="entries" data-scope="${scope}">${icon('save')}Cada alimento registrado (CSV)</button>`;
 
@@ -517,10 +680,11 @@ function settingsView() {
   const goal = goalOn(state.goals, today());
   const past = [...state.goals].sort((a, b) => (a.from < b.from ? 1 : -1));
   return `<h1>Ajustes</h1>
-    <form class="card stack" data-form="goals"><h2>Metas diárias</h2>
+    <form class="card stack" data-form="goals"><h2>Metas diárias</h2><a class="button" href="#/metas">Sugerir conforme meu objetivo</a>
       <div class="two">${GOAL_KEYS.map((id) => numField(id, `${NUTRIENT[id].label} (${NUTRIENT[id].unit})`, goal?.[id] || '')).join('')}${field('from', 'Valem a partir de', today(), 'type="date" required')}</div>
       <p class="muted"><small id="goal-sum"></small></p><button class="primary">Salvar metas</button>
       ${past.length ? `<details><summary>Histórico de metas</summary><ul class="list">${past.map((g) => `<li class="row"><span class="item grow">${full(g.from)}: ${GOAL_KEYS.filter((id) => g[id]).map((id) => `${NUTRIENT[id].label.toLowerCase()} ${amount(id, g[id])}`).join(', ') || 'sem metas'}</span><button type="button" class="icon-btn" data-a="delete-goal" data-from="${g.from}" aria-label="Excluir meta de ${full(g.from)}">${icon('trash')}</button></li>`).join('')}</ul></details>` : ''}</form>
+    <a class="button" href="#/refeicoes">Incluir ou editar refeições</a><p></p>
     <section class="card stack"><h2>Backup</h2><p>Os dados ficam só neste aparelho. Limpar os dados do navegador apaga tudo, então guarde uma cópia fora dele.</p>
       <p class="muted">${state.lastBackup ? `Último: ${new Date(state.lastBackup).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : 'Nenhum backup ainda.'}</p>
       <button class="primary" data-a="backup">${icon('save')}Salvar backup (JSON)</button>${restore('Recuperar backup')}</section>
@@ -545,10 +709,10 @@ function errorView() {
 /* ---------- Navegação ---------- */
 
 const ROUTES = {
-  dia: dayView, buscar: searchView, item: itemView, registro: entryView, alimentos: foodsView, alimento: foodView, receita: recipeView, historico: historyView, ajustes: settingsView,
+  dia: dayView, buscar: searchView, item: itemView, registro: entryView, alimentos: foodsView, alimento: foodView, receita: recipeView, historico: historyView, ajustes: settingsView, refeicoes: mealsView, corpo: bodyView, metas: goalsView,
 };
-const TABS = [['dia', 'Dia', 'day'], ['alimentos', 'Alimentos', 'food'], ['historico', 'Histórico', 'chart'], ['ajustes', 'Ajustes', 'gear']];
-const TAB_OF = { buscar: 'dia', item: 'dia', registro: 'dia', alimento: 'alimentos', receita: 'alimentos' };
+const TABS = [['dia', 'Dia', 'day'], ['alimentos', 'Alimentos', 'food'], ['historico', 'Histórico', 'chart'], ['corpo', 'Corpo', 'body'], ['ajustes', 'Ajustes', 'gear']];
+const TAB_OF = { buscar: 'dia', item: 'dia', registro: 'dia', alimento: 'alimentos', receita: 'alimentos', refeicoes: 'dia', metas: 'ajustes' };
 
 function render({ keepScroll = true } = {}) {
   const [name = 'dia', ...args] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
@@ -559,6 +723,7 @@ function render({ keepScroll = true } = {}) {
   $('#nav').innerHTML = TABS.map(([id, label, ic]) => `<a href="#/${id}"${id === tab ? ' aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('');
   preview();
   goalSum();
+  updateSuggestion();
   if (!keepScroll) scrollTo(0, 0);
   if (route === 'buscar') $('#q')?.focus();
 }
@@ -614,8 +779,41 @@ const actions = {
     const pick = (list) => (all ? list : inRange(list, hist.from, hist.to));
     const f = CSV_FORMATS[csvFormat];
     if (!pick(days()).length) { toast('Não há registros para exportar.'); return; }
-    const text = kind === 'days' ? daysCsv(pick(days()), state.goals, f) : entriesCsv(pick(state.entries), f);
+    const text = kind === 'days' ? daysCsv(pick(days()), state.goals, f) : entriesCsv(pick(state.entries), meals(), f);
     download(`fitnutri-${kind === 'days' ? 'dias' : 'alimentos'}-${all ? `tudo-${today()}` : `${hist.from}-a-${hist.to}`}.csv`, text, 'text/csv');
+  },
+  'export-body'() {
+    const { from, to } = bodyRange();
+    download(`fitnutri-medidas-${from}-a-${to}.csv`, bodyCsv(inRange(state.body, from, to), state.profile.height, CSV_FORMATS[csvFormat]), 'text/csv');
+  },
+  'meal-move'({ id, by }) {
+    const list = shownMeals();
+    const at = list.findIndex((m) => m.id === id);
+    const [m] = list.splice(at, 1);
+    list.splice(at + Number(by), 0, m);
+    saveMeals([...list, ...meals().filter((x) => x.hidden)]);
+    render();
+  },
+  'meal-remove'({ id }) {
+    const m = mealOf(id);
+    const used = usedMeals().has(id);
+    if (!confirm(used ? `Ocultar "${m.label}"? Os registros continuam nos dias em que foram feitos.` : `Excluir "${m.label}"?`)) return;
+    if (used) saveMeals([...shownMeals().filter((x) => x.id !== id), ...meals().filter((x) => x.hidden), { ...m, hidden: true }]);
+    else saveMeals(meals().filter((x) => x.id !== id), id);
+    render();
+  },
+  'meal-show'({ id }) {
+    saveMeals([...shownMeals(), { ...mealOf(id), hidden: false }, ...meals().filter((x) => x.hidden && x.id !== id)]);
+    render();
+  },
+  'body-preset'({ v }) { bodyHist.preset = v; render(); },
+  'body-pick'({ id }) { bodyHist.id = id; render(); $('#line').scrollIntoView({ block: 'center' }); },
+  'delete-body': ({ date }) => remove('Excluir as medidas deste dia?', [{ store: 'body', del: date }], '#/corpo'),
+  'use-energy'({ kcal }) {
+    const form = view.querySelector('[data-form=suggest]');
+    form.start.value = 'kcal';
+    form.value.value = kcal;
+    updateSuggestion();
   },
   backup() {
     const at = new Date().toISOString();
@@ -627,7 +825,7 @@ const actions = {
   async raw() { download(`fitnutri-dados-${stamp()}.json`, JSON.stringify(await readRaw(db)), 'application/json'); },
   reload: () => location.reload(),
   async wipe() {
-    if (!confirm('Apagar todos os registros, alimentos, receitas e metas deste aparelho? Não dá para desfazer.')) return;
+    if (!confirm('Apagar todos os registros, alimentos, receitas, medidas e metas deste aparelho? Não dá para desfazer.')) return;
     await track(replaceAll(db, emptyState()));
     state = emptyState();
     cache = {};
@@ -717,6 +915,53 @@ const forms = {
     if (history.length > Number(f.dataset.steps)) history.go(-Number(f.dataset.steps)); else location.hash = '#/alimentos';
     return null;
   },
+  meal(f) {
+    const label = f.elements.label.value.trim();
+    if (!label) return 'Dê um nome à refeição.';
+    if (sameLabel(label)) return 'Já existe uma refeição com esse nome.';
+    saveMeals([...shownMeals(), { id: crypto.randomUUID(), label, hidden: false }, ...meals().filter((m) => m.hidden)]);
+    toast('Refeição incluída');
+    render();
+    return null;
+  },
+  profile(f) {
+    const height = f.height.value.trim() ? parseNum(f.height.value) : 0;
+    if (height === null || (height && (height < 100 || height > 250))) return 'Informe a altura em centímetros, entre 100 e 250.';
+    if (f.birthDate.value && (f.birthDate.value > today() || f.birthDate.value < '1900-01-01')) return 'Confira a data de nascimento.';
+    commit([{ meta: 'profile', value: { ...state.profile, height, birthDate: f.birthDate.value, sex: f.sex.value, activity: f.activity.value } }]);
+    toast('Perfil salvo');
+    render();
+    return null;
+  },
+  body(f) {
+    const date = f.date.value;
+    const { old } = f.dataset;
+    if (!isDate(date) || date > today()) return 'Confira a data.';
+    const values = {};
+    for (const { id, label, unit, min, max } of MEASURES) {
+      const raw = f[id].value.trim();
+      if (!raw) continue;
+      const v = parseNum(raw);
+      if (v === null || v < min || v > max) return `${label}: informe um valor entre ${min} e ${max} ${unit}.`;
+      values[id] = v;
+    }
+    if (!Object.keys(values).length) return 'Preencha pelo menos uma medida.';
+    const there = state.body.find((m) => m.date === date);
+    if (old && old !== date && there) return 'Já existem medidas nessa data. Edite aquelas ou escolha outra.';
+    // Um registro novo no mesmo dia completa o que já existe.
+    commit([...(old && old !== date ? [{ store: 'body', del: old }] : []), { store: 'body', put: { ...(old ? {} : there), date, ...values } }]);
+    toast('Medidas salvas');
+    if (old) location.replace('#/corpo'); else render();
+    return null;
+  },
+  suggest(f) {
+    if (!suggestion) return 'Informe um valor para calcular.';
+    const { kcal, protein, carb, fat, fiber } = suggestion;
+    commit([{ store: 'goals', put: { from: today(), kcal, protein, carb, fat, fiber } }, { meta: 'profile', value: { ...state.profile, objective: f.objective.value } }]);
+    toast('Metas salvas, valendo a partir de hoje');
+    location.hash = '#/dia';
+    return null;
+  },
   goals(f) {
     const goal = { from: f.from.value };
     for (const id of GOAL_KEYS) {
@@ -742,12 +987,27 @@ document.addEventListener('input', (e) => {
   if (el.id === 'q') runSearch();
   else if (el.matches('[data-preview]')) preview();
   else if (el.closest('[data-form=goals]')) goalSum();
+  else if (el.closest('[data-form=suggest]')) updateSuggestion();
 });
 
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.matches('[data-go]') && isDate(el.value)) location.hash = `#/dia/${el.value}`;
   else if (el.matches('[data-csv]')) csvFormat = el.value;
+  else if (el.matches('[data-meal-name]')) {
+    const id = el.dataset.mealName;
+    const label = el.value.trim();
+    if (!label) toast('A refeição precisa de um nome.');
+    else if (sameLabel(label, id)) toast('Já existe uma refeição com esse nome.');
+    else { saveMeals(meals().map((m) => (m.id === id ? { ...m, label } : m))); toast('Nome salvo'); return; }
+    render();
+  } else if (el.matches('[data-body]')) {
+    if (isDate(el.value)) {
+      Object.assign(bodyHist, bodyRange(), { preset: '', [el.dataset.body]: el.value });
+      if (bodyHist.from > bodyHist.to) [bodyHist.from, bodyHist.to] = [bodyHist.to, bodyHist.from];
+    }
+    render();
+  }
   else if (el.matches('[data-ingredient]')) {
     const r = state.recipes.find((x) => x.id === el.dataset.id);
     const g = parseNum(el.value);
@@ -793,6 +1053,8 @@ for (const type of ['pointerdown', 'pointermove']) {
   document.addEventListener(type, (e) => {
     const svg = e.target.closest?.('#bars');
     if (svg) readout(barAt(svg, e.clientX, chart.list.length));
+    const lineSvg = e.target.closest?.('#line');
+    if (lineSvg) trendReadout(pointAt(lineSvg, e.clientX, trend));
   });
 }
 document.addEventListener('keydown', (e) => {
@@ -801,8 +1063,12 @@ document.addEventListener('keydown', (e) => {
     else if (e.target.value.trim().length > 2) { e.target.blur(); searchOnline(); }
     return;
   }
-  if (e.target.id !== 'bars' || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  if (!['bars', 'line'].includes(e.target.id) || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
   e.preventDefault();
+  if (e.target.id === 'line') {
+    trendReadout(Math.max(0, Math.min(trend.length - 1, (trend.index ?? (e.key === 'ArrowLeft' ? trend.length : -1)) + (e.key === 'ArrowLeft' ? -1 : 1))));
+    return;
+  }
   const at = chart.at ?? (e.key === 'ArrowLeft' ? chart.list.length : -1);
   readout(Math.max(0, Math.min(chart.list.length - 1, at + (e.key === 'ArrowLeft' ? -1 : 1))));
 });

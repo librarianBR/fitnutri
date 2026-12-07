@@ -1,5 +1,5 @@
 // Aviso de teste de conceito: abre até a pessoa tocar em "Entendi". Mude o número da chave se o texto mudar.
-const KEY = 'fitnutri.aviso.v1';
+const KEY = 'fitnutri.aviso.v2';
 const box = document.getElementById('aviso');
 
 function accepted() {

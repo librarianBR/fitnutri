@@ -1,9 +1,9 @@
-// Acesso ao IndexedDB: um registro por lançamento, alimento, receita, favorito e meta.
+// Acesso ao IndexedDB: um registro por lançamento, alimento, receita, favorito, meta, refeição e medição.
 // Só o que mudou é gravado, então o tempo de salvar não cresce com o histórico.
-import { KEY, LISTS, clean, emptyState } from './logic.js';
+import { KEY, LISTS, clean, cleanProfile, emptyState } from './logic.js';
 
 const NAME = 'fitnutri';
-const VERSION = 1;
+const VERSION = 2; // 2: refeições próprias e medidas corporais.
 const STORES = ['meta', ...LISTS];
 
 const done = (request) => new Promise((resolve, reject) => {
@@ -26,12 +26,14 @@ export async function readRaw(db) {
   const tx = db.transaction(STORES, 'readonly');
   const lists = await Promise.all(LISTS.map((name) => done(tx.objectStore(name).getAll())));
   const lastBackup = await done(tx.objectStore('meta').get('lastBackup'));
-  return { ...emptyState(), lastBackup: lastBackup ?? null, ...Object.fromEntries(LISTS.map((name, i) => [name, lists[i]])) };
+  const profile = await done(tx.objectStore('meta').get('profile'));
+  return { ...emptyState(), lastBackup: lastBackup ?? null, ...(profile ? { profile } : {}), ...Object.fromEntries(LISTS.map((name, i) => [name, lists[i]])) };
 }
 
 // Lança erro se algum registro estiver corrompido, para a tela nunca gravar por cima dele.
 export async function readState(db) {
   const raw = await readRaw(db);
+  raw.profile = cleanProfile(raw.profile);
   for (const name of LISTS) raw[name] = raw[name].map(clean[name]);
   return raw;
 }
@@ -58,5 +60,6 @@ export const apply = (db, ops) => run(db, (tx) => {
 export const replaceAll = (db, state) => run(db, (tx) => {
   for (const store of STORES) tx.objectStore(store).clear();
   tx.objectStore('meta').put(state.lastBackup, 'lastBackup');
+  tx.objectStore('meta').put(state.profile, 'profile');
   for (const name of LISTS) for (const r of state[name]) tx.objectStore(name).put(r, r[KEY[name]]);
 });
